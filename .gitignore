@@ -1,0 +1,5 @@
+venv/
+certs/
+*.db
+__pycache__/
+*.pem

@@ -1,3 +1,4 @@
+cat << 'EOF' > ~/chess-coach/app.py
 import io
 import os
 import re
@@ -10,13 +11,13 @@ import requests
 import chess
 import chess.pgn
 import chess.engine
-from flask import Flask, Response, render_template_string, redirect, url_for, jsonify
+from flask import Flask, Response, render_template_string, redirect, url_for, jsonify, request
 
 app = Flask(__name__)
 USERNAME = "CRWilhorn"
 STOCKFISH_PATH = "/usr/games/stockfish"
 DB_PATH = os.path.expanduser("~/chess-coach/games.db")
-HEADERS = {"User-Agent": "ChessCoachAnalyzer/3.1 (username: CRWilhorn)"}
+HEADERS = {"User-Agent": "ChessCoachAnalyzer/3.2 (username: CRWilhorn)"}
 
 DEPTH = 22
 MAX_MOVE_TIME = 2.0
@@ -478,26 +479,43 @@ HTML = """
 <!doctype html>
 <title>Stockfish Coach Briefing</title>
 <body style="font-family: monospace; max-width: 900px; margin: 2rem auto; background: #111; color: #eee; padding: 0 1rem;">
-  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+  <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 0.5rem;">
     <h2 style="margin: 0;">Stockfish Coach ({{ games|length }}/{{ max_games }} Games | Depth {{ depth }})</h2>
-    <div>
+    <div style="display: flex; flex-wrap: wrap; gap: 8px;">
       <a href="/sync"
-         style="background: #2563eb; color: #fff; padding: 10px 14px; text-decoration: none; border-radius: 6px; margin-right: 8px;">
+         style="background: #2563eb; color: #fff; padding: 10px 14px; text-decoration: none; border-radius: 6px;">
         Force Check Now
       </a>
-      <button onclick="copyAll(this)"
+      <button type="button" onclick="copySelected(this)"
               style="background: #16a34a; color: #fff; border: none; padding: 10px 14px; font-family: monospace; font-size: 14px; cursor: pointer; border-radius: 6px;">
-        Copy All {{ games|length }} Briefings + PGNs
+        Copy Selected (<span class="sel-count">0</span>)
       </button>
-      <a href="/download"
-         style="background: #334155; color: #fff; border: 1px solid #475569; padding: 10px 14px; text-decoration: none; font-family: monospace; font-size: 14px; border-radius: 6px; margin-left: 8px;">
-        Download .txt
-      </a>
+      <button type="submit" form="export-form"
+              style="background: #334155; color: #fff; border: 1px solid #475569; padding: 10px 14px; font-family: monospace; font-size: 14px; cursor: pointer; border-radius: 6px;">
+        Download Selected (<span class="sel-count">0</span>) .txt
+      </button>
     </div>
   </div>
-  <p style="color: #888; font-size: 12px; margin-top: 0; margin-bottom: 1.5rem;">
-    Auto-syncs every {{ poll_mins }} min | Last checked: <span id="last-checked">{{ status.last_checked }}</span>
-  </p>
+
+  <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 1.5rem;">
+    <p style="color: #888; font-size: 12px; margin: 0;">
+      Auto-syncs every {{ poll_mins }} min | Last checked: <span id="last-checked">{{ status.last_checked }}</span>
+    </p>
+    <div style="display: flex; gap: 6px; font-size: 12px;">
+      <button type="button" onclick="selectTop(3)"
+              style="background: #1f2937; color: #93c5fd; border: 1px solid #374151; padding: 4px 10px; font-family: monospace; cursor: pointer; border-radius: 4px;">
+        Select Top 3
+      </button>
+      <button type="button" onclick="selectAll(true)"
+              style="background: #1f2937; color: #d1d5db; border: 1px solid #374151; padding: 4px 10px; font-family: monospace; cursor: pointer; border-radius: 4px;">
+        Select All
+      </button>
+      <button type="button" onclick="selectAll(false)"
+              style="background: #1f2937; color: #9ca3af; border: 1px solid #374151; padding: 4px 10px; font-family: monospace; cursor: pointer; border-radius: 4px;">
+        Clear
+      </button>
+    </div>
+  </div>
 
   <div id="progress-box" style="display: {{ 'block' if status.running else 'none' }}; background: #172554; border: 1px solid #3b82f6; padding: 14px 16px; border-radius: 8px; margin-bottom: 1.5rem;">
     <div style="display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 13px;">
@@ -513,21 +531,46 @@ HTML = """
     <p>Auto-sync started. Your analyzed games will appear automatically as each one finishes.</p>
   {% endif %}
 
+  <form id="export-form" method="POST" action="/download">
   {% for game in games %}
-    <div style="background: #1a1a1a; border: 1px solid #333; border-radius: 8px; padding: 1rem; margin-bottom: 1.5rem;">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
-        <strong style="font-size: 15px; color: #93c5fd;">#{{ loop.index }} — {{ game[1] }}</strong>
-        <button onclick="copyOne('briefing-{{ loop.index }}', this)"
-                style="background: #333; color: #fff; border: 1px solid #555; padding: 6px 12px; font-family: monospace; cursor: pointer; border-radius: 4px;">
+    <div class="game-card" style="background: #1a1a1a; border: 1px solid #333; border-radius: 8px; padding: 1rem; margin-bottom: 1.5rem;">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 0.75rem;">
+        <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 15px; color: #93c5fd;">
+          <input type="checkbox" class="game-cb" name="selected_urls" value="{{ game[0] }}"
+                 {% if loop.index <= 3 %}checked{% endif %}
+                 onchange="updateSelectionCount()"
+                 style="width: 17px; height: 17px; accent-color: #3b82f6; cursor: pointer;">
+          <strong>#{{ loop.index }} — {{ game[1] }}</strong>
+        </label>
+        <button type="button" onclick="copyOne('briefing-{{ loop.index }}', this)"
+                style="background: #333; color: #fff; border: 1px solid #555; padding: 6px 12px; font-family: monospace; cursor: pointer; border-radius: 4px; flex-shrink: 0;">
           Copy Briefing + PGN
         </button>
       </div>
       <pre id="briefing-{{ loop.index }}" style="background: #111; padding: 1rem; border-radius: 6px; white-space: pre-wrap; max-height: 320px; overflow-y: auto; margin: 0;">{{ game[2] }}</pre>
     </div>
   {% endfor %}
+  </form>
 
   <script>
     let initialCompleted = {{ status.completed_count }};
+
+    function updateSelectionCount() {
+      const checked = document.querySelectorAll(".game-cb:checked").length;
+      document.querySelectorAll(".sel-count").forEach(el => el.innerText = checked);
+    }
+
+    function selectTop(n) {
+      document.querySelectorAll(".game-cb").forEach((cb, idx) => {
+        cb.checked = idx < n;
+      });
+      updateSelectionCount();
+    }
+
+    function selectAll(state) {
+      document.querySelectorAll(".game-cb").forEach(cb => cb.checked = state);
+      updateSelectionCount();
+    }
 
     function fallbackCopy(text) {
       const ta = document.createElement("textarea");
@@ -559,15 +602,12 @@ HTML = """
       if (!copied) {
         copied = fallbackCopy(text);
       }
-      const orig = btn.innerText;
+      const orig = btn.innerHTML;
       btn.innerText = copied ? successLabel : "Copy failed — use Download";
-      setTimeout(() => btn.innerText = orig, 1800);
-    }
-
-    function getAllText() {
-      const blocks = Array.from(document.querySelectorAll("pre")).map(el => el.textContent);
-      const sep = String.fromCharCode(10, 10) + "#".repeat(70) + String.fromCharCode(10, 10);
-      return blocks.join(sep);
+      setTimeout(() => {
+        btn.innerHTML = orig;
+        updateSelectionCount();
+      }, 1800);
     }
 
     function copyOne(id, btn) {
@@ -575,9 +615,28 @@ HTML = """
       copyText(text, btn, "Copied!");
     }
 
-    function copyAll(btn) {
-      copyText(getAllText(), btn, "Copied All!");
+    function copySelected(btn) {
+      const cards = Array.from(document.querySelectorAll(".game-card")).filter(
+        card => card.querySelector(".game-cb").checked
+      );
+      if (cards.length === 0) {
+        alert("Select at least one game first.");
+        return;
+      }
+      const blocks = cards.map(card => card.querySelector("pre").textContent);
+      const sep = String.fromCharCode(10, 10) + "#".repeat(70) + String.fromCharCode(10, 10);
+      copyText(blocks.join(sep), btn, "Copied " + cards.length + "!");
     }
+
+    document.getElementById("export-form").addEventListener("submit", function (e) {
+      const checked = document.querySelectorAll(".game-cb:checked").length;
+      if (checked === 0) {
+        e.preventDefault();
+        alert("Select at least one game to download.");
+      }
+    });
+
+    updateSelectionCount();
 
     setInterval(async () => {
       try {
@@ -635,22 +694,32 @@ def sync():
     return redirect(url_for("index"))
 
 
-@app.route("/download")
+@app.route("/download", methods=["GET", "POST"])
 def download():
     init_db()
+    selected_urls = request.form.getlist("selected_urls") if request.method == "POST" else []
     with sqlite3.connect(DB_PATH) as conn:
-        rows = conn.execute(
-            "SELECT briefing FROM games ORDER BY end_time DESC LIMIT ?",
-            (MAX_STORED_GAMES,),
-        ).fetchall()
+        if selected_urls:
+            placeholders = ",".join("?" for _ in selected_urls)
+            rows = conn.execute(
+                f"SELECT briefing FROM games WHERE url IN ({placeholders}) ORDER BY end_time DESC",
+                selected_urls,
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT briefing FROM games ORDER BY end_time DESC LIMIT ?",
+                (MAX_STORED_GAMES,),
+            ).fetchall()
     sep = "\n\n" + ("#" * 70) + "\n\n"
     payload = sep.join(r[0] for r in rows)
+    filename = f"stockfish-briefings-{len(rows)}games.txt"
     return Response(
         payload,
         mimetype="text/plain; charset=utf-8",
-        headers={"Content-Disposition": "attachment; filename=stockfish-briefings.txt"},
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
 
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5050)
+EOF

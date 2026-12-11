@@ -1,4 +1,3 @@
-cat << 'EOF' > ~/chess-coach/app.py
 import io
 import os
 import re
